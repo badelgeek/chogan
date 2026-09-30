@@ -5,6 +5,12 @@ let currentSearchQuery = '';
 let selectedNoteFilters = new Set();
 let availableNoteFilters = [];
 
+// Sources canoniques du catalogue publiées depuis Google Sheets.
+const PRODUCTS_CSV_URL =
+  'https://docs.google.com/spreadsheets/d/e/2PACX-1vRWkEn3roOziU4Hb1piZSYuxGUVSjHCx1ggeERvV07kyRhpX4OreKdwr8KzRv-zCu4JOT_7CUCM9iYH/pub?gid=1451146984&single=true&output=csv';
+const VARIANTS_CSV_URL =
+  'https://docs.google.com/spreadsheets/d/e/2PACX-1vRWkEn3roOziU4Hb1piZSYuxGUVSjHCx1ggeERvV07kyRhpX4OreKdwr8KzRv-zCu4JOT_7CUCM9iYH/pub?gid=1302305435&single=true&output=csv';
+
 // Utility function for debouncing
 function debounce(func, wait) {
   let timeout;
@@ -18,71 +24,124 @@ function debounce(func, wait) {
   };
 }
 
-// Fonction pour lire et parser le fichier CSV
+function parseCSV(text) {
+  const rows = [];
+  let row = [];
+  let value = '';
+  let quoted = false;
+
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (character === '"') {
+      if (quoted && text[index + 1] === '"') {
+        value += '"';
+        index += 1;
+      } else {
+        quoted = !quoted;
+      }
+    } else if (character === ',' && !quoted) {
+      row.push(value.trim());
+      value = '';
+    } else if ((character === '\n' || character === '\r') && !quoted) {
+      if (character === '\r' && text[index + 1] === '\n') index += 1;
+      row.push(value.trim());
+      if (row.some(Boolean)) rows.push(row);
+      row = [];
+      value = '';
+    } else {
+      value += character;
+    }
+  }
+
+  row.push(value.trim());
+  if (row.some(Boolean)) rows.push(row);
+  return rows;
+}
+
+function csvRecords(text) {
+  const rows = parseCSV(text);
+  const headers = (rows.shift() || []).map((header) => header.replace(/^\uFEFF/, '').trim());
+  return rows.map((row) => Object.fromEntries(headers.map((header, index) => [header, row[index] || ''])));
+}
+
+function isActive(value) {
+  return String(value || '').trim().toLowerCase() === 'true';
+}
+
+function formatCatalogPrice(value) {
+  const amount = Number.parseFloat(String(value || '').replace(',', '.'));
+  return Number.isFinite(amount) ? `${amount.toFixed(2).replace('.', ',')} €` : '';
+}
+
+function normalizeProduct(product, variants) {
+  const activeVariants = variants
+    .filter((variant) => isActive(variant.actif))
+    .map((variant) => ({
+      label: String(variant.variante || '').trim() || String(variant.ref_code || '').trim(),
+      price: formatCatalogPrice(variant.prix),
+      refCode: String(variant.ref_code || '').trim(),
+      imageUrl: String(variant.image_url_override || '').trim(),
+      sortOrder: Number.parseInt(variant.ordre, 10) || 999,
+    }))
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label, 'fr'));
+
+  const primaryVariant = activeVariants[0];
+  const referenceCodes = activeVariants.map((variant) => variant.refCode).filter(Boolean).join(' ');
+  const originalName = String(product.nom || '').toLowerCase();
+  const originalBrand = String(product.marque || '').toLowerCase();
+  const originalGamme = (product.gamme || '').toLowerCase();
+  const originalNotes = (product.notes || '').toLowerCase();
+  const productNumber = product.product_id.toLowerCase();
+  const searchableText = `${originalName} ${originalBrand} ${originalGamme} ${originalNotes} ${referenceCodes.toLowerCase()} ${productNumber}`;
+
+  return {
+    // Format de compatibilité temporaire avec les composants actuels de la boutique.
+    'n°': product.product_id,
+    displayReference: primaryVariant?.refCode || product.product_id,
+    ':': product.marque || '',
+    Nom: product.nom || '',
+    Gamme: product.gamme || '',
+    Type: product.public || '',
+    Notes: product.notes || '',
+    Details: product.details || '',
+    Categorie: product.categorie || '',
+    'Lien Image': primaryVariant?.imageUrl || product.image_url || '',
+    variants: activeVariants,
+    searchableText,
+    searchableProductNumber: `${productNumber} ${referenceCodes.toLowerCase()}`,
+    notesList: parseNotesList(product.notes || ''),
+  };
+}
+
+// Lit les deux feuilles publiées, puis les joint par product_id dans le navigateur.
 async function loadCSVData() {
   try {
-    const response = await fetch(
-      'https://docs.google.com/spreadsheets/d/e/2PACX-1vRWkEn3roOziU4Hb1piZSYuxGUVSjHCx1ggeERvV07kyRhpX4OreKdwr8KzRv-zCu4JOT_7CUCM9iYH/pub?gid=0&single=true&output=csv',
-    );
-    if (!response.ok) {
-      throw new Error(`Erreur HTTP! status: ${response.status}`);
+    const [productsResponse, variantsResponse] = await Promise.all([fetch(PRODUCTS_CSV_URL), fetch(VARIANTS_CSV_URL)]);
+    if (!productsResponse.ok || !variantsResponse.ok) {
+      throw new Error(`Produits: ${productsResponse.status}; variantes: ${variantsResponse.status}`);
     }
-    const text = await response.text();
-    const lines = text.split('\n');
 
-    // Extraire l'en-tête (utilise parseCSVLine pour gérer les guillemets éventuels)
-    if (lines.length === 0) return;
-    const headers = parseCSVLine(lines[0]);
+    const [products, variants] = await Promise.all([productsResponse.text(), variantsResponse.text()]);
+    const variantsByProductId = new Map();
+    csvRecords(variants).forEach((variant) => {
+      const productId = variant.product_id.trim();
+      if (!variantsByProductId.has(productId)) variantsByProductId.set(productId, []);
+      variantsByProductId.get(productId).push(variant);
+    });
 
-    // Parser chaque ligne
-    for (let i = 1; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (line === '') continue;
-
-      const values = parseCSVLine(line);
-      const obj = {};
-
-      for (let j = 0; j < headers.length; j++) {
-        // Nettoyage des clés et valeurs
-        const key = headers[j] ? headers[j].trim() : `col_${j}`;
-        const val = values[j] ? values[j].trim() : '';
-        obj[key] = val;
-      }
-
-      // Precompute searchable text for performance
-      const originalName = obj.Nom ? obj.Nom.toLowerCase() : '';
-      const originalBrand = obj[':'] ? obj[':'].toLowerCase() : '';
-      const originalGamme = obj.Gamme ? capitalizeWords(obj.Gamme).toLowerCase() : '';
-      const originalNotes = obj.Notes ? obj.Notes.toLowerCase() : '';
-      const transformedName = transformWord(obj.Nom || '').toLowerCase();
-      const transformedBrand = transformWord((obj[':'] || '').toUpperCase()).toLowerCase();
-      const transformedGamme = capitalizeWords(obj.Gamme || '').toLowerCase();
-      const productNumber = obj['n°'] ? obj['n°'].toString() : '';
-
-      // Build searchable text including sizes and prices
-      let searchableText = `${originalName} ${originalBrand} ${originalGamme} ${originalNotes} ${transformedName} ${transformedBrand} ${transformedGamme} ${productNumber}`;
-
-      // Add sizes and prices
-      for (const key in obj) {
-        if (key && typeof key === 'string' && (key.match(/^\d+\s*ml$/i) || key.match(/^\d+ml$/i))) {
-          searchableText += ` ${key.toLowerCase()} ${obj[key].toLowerCase()}`;
-        }
-      }
-
-      obj.searchableText = searchableText;
-      obj.notesList = parseNotesList(obj.Notes);
-
-      perfumeData.push(obj);
-    }
+    perfumeData = csvRecords(products)
+      .filter((product) => isActive(product.actif))
+      .map((product) => normalizeProduct(product, variantsByProductId.get(product.product_id.trim()) || []))
+      .filter((product) => product.variants.length > 0);
 
     initNotesFilters();
     renderProducts(); // Afficher les produits après chargement des données
   } catch (error) {
-    console.error('Erreur lors du chargement du fichier CSV:', error);
+    console.error('Erreur lors du chargement du catalogue:', error);
     // Afficher un message d'erreur dans la grille
     const grid = document.getElementById('product-grid');
     grid.innerHTML =
-      '<div style="grid-column: 1 / -1; text-align: center; padding: 50px; color: red; font-size: 1.5em; font-weight: bold;">ERREUR: Impossible de charger les données depuis Google Sheets. Veuillez vérifier votre connexion internet.</div>';
+      '<div style="grid-column: 1 / -1; text-align: center; padding: 50px; color: red; font-size: 1.5em; font-weight: bold;">ERREUR: Impossible de charger le catalogue depuis Google Sheets. Veuillez vérifier votre connexion internet.</div>';
   }
 }
 
@@ -283,8 +342,15 @@ function applyActiveFilters(product) {
     return false;
   }
 
-  if (currentSearchQuery && !(product.searchableText && product.searchableText.includes(currentSearchQuery))) {
-    return false;
+  if (currentSearchQuery) {
+    const normalizedQuery = currentSearchQuery.replace(/^0+(?=\d)/, '');
+    const matchesSearch =
+      (product.searchableText && product.searchableText.includes(currentSearchQuery)) ||
+      (normalizedQuery && product.searchableProductNumber && product.searchableProductNumber.includes(normalizedQuery));
+
+    if (!matchesSearch) {
+      return false;
+    }
   }
 
   if (selectedNoteFilters.size > 0) {
@@ -337,8 +403,9 @@ let currentSort = 'brand'; // Default sorting by brand
 // Fonction pour générer le HTML d'une carte produit
 function createCardHTML(product) {
   // Gestion du Type pour le filtrage
-  const isHomme = product.Type.includes('Homme') || product.Type.includes('Mixte');
-  const isFemme = product.Type.includes('Femme') || product.Type.includes('Mixte');
+  const productType = product.Type || '';
+  const isHomme = productType.includes('Homme') || productType.includes('Mixte');
+  const isFemme = productType.includes('Femme') || productType.includes('Mixte');
   const notesValue = product.Notes ? product.Notes.trim() : '';
 
   // Si l'image est manquante, affichez un placeholder
@@ -347,34 +414,22 @@ function createCardHTML(product) {
       ? product['Lien Image']
       : 'https://via.placeholder.com/150x150?text=Image+Non+Trouvée'; // Placeholder visuel
 
-  // --- GESTION DES PRIX ET CONTENANCES ---
-  // Détecter dynamiquement toutes les colonnes de contenance dans le produit
-  let availableSizes = [];
+  // Les variantes viennent désormais de leur feuille dédiée. Le libellé peut être
+  // une contenance, une couleur ou toute autre option de vente.
+  const availableSizes = (product.variants || []).map((variant) => ({
+    size: variant.label,
+    sizeValue: Number.parseInt(variant.label, 10) || 0,
+    price: variant.price,
+    refCode: variant.refCode,
+    imageUrl: variant.imageUrl,
+    sortOrder: variant.sortOrder,
+  }));
 
-  // Parcourir toutes les propriétés du produit pour trouver les contenances
-  for (const key in product) {
-    // Vérifier si la clé correspond à un format de contenance (ex: "70 ml", "50ml", "100 ml", etc.)
-    if (
-      key &&
-      typeof key === 'string' &&
-      (key.match(/^\d+\s*ml$/i) || key.match(/^\d+ml$/i)) && // Format: nombre + ml
-      product[key] &&
-      product[key].trim() !== ''
-    ) {
-      // Extraire le nombre de la contenance pour le tri
-      const sizeValue = parseInt(key.replace(/\s+/g, '').replace('ml', ''));
-      availableSizes.push({ size: key, sizeValue: sizeValue, price: product[key].trim() });
-    }
-  }
-
-  // Trier par taille décroissante pour l'affichage (70ml, 50ml, 30ml, 15ml)
-  availableSizes.sort((a, b) => {
-    return b.sizeValue - a.sizeValue; // Décroissant
-  });
+  availableSizes.sort((a, b) => a.sortOrder - b.sortOrder || b.sizeValue - a.sizeValue);
 
   const largestSize = availableSizes[0];
-  const mainPrice = largestSize.price;
-  const mainSize = largestSize.size;
+  const mainPrice = largestSize?.price || '—';
+  const initialReference = largestSize?.refCode || product.displayReference || product['n°'];
 
   // Générer les options de taille pour le sélecteur
   let sizeOptionsHtml = '';
@@ -382,7 +437,7 @@ function createCardHTML(product) {
     availableSizes.forEach((item, index) => {
       const isSelected = index === 0; // La première (plus grande) est sélectionnée par défaut
       sizeOptionsHtml += `
-        <div class="size-option ${isSelected ? 'selected' : ''}" data-size="${item.size}" data-price="${item.price}">
+        <div class="size-option ${isSelected ? 'selected' : ''}" data-size="${escapeHtml(item.size)}" data-price="${escapeHtml(item.price)}" data-ref-code="${escapeHtml(item.refCode || '')}" data-image-url="${escapeHtml(item.imageUrl || '')}">
           <div class="size-value">${item.size}</div>
         </div>`;
     });
@@ -422,6 +477,12 @@ function createCardHTML(product) {
   // Apply transformation to brand and product name only (not gamme)
   const transformedBrand = transformWord((product[':'] || 'N/A').toUpperCase());
   const transformedProductName = transformWord(productName);
+  const productInfo = [product.Gamme ? capitalizeWords(product.Gamme) : '', productType]
+    .filter(Boolean)
+    .join(' - ');
+  const categoryTagHtml = product.Categorie
+    ? `<span class="category-tag">${escapeHtml(capitalizeWords(product.Categorie))}</span>`
+    : '';
   const notesButtonHtml = notesValue
     ? `
       <button class="view-notes-btn" type="button" data-notes="${escapeHtml(notesValue)}" aria-label="Voir les notes du parfum">
@@ -433,7 +494,7 @@ function createCardHTML(product) {
   // HTML de la carte
   return `
           <div class="product-card"
-               data-type="${product.Type}"
+               data-type="${escapeHtml(productType)}"
                data-is-homme="${isHomme}"
                data-is-femme="${isFemme}"
                data-product-number="${product['n°']}"
@@ -441,11 +502,12 @@ function createCardHTML(product) {
                data-name="${escapeHtml(product.Nom || '')}"
                data-gamme="${escapeHtml(product.Gamme || '')}"
                data-image-url="${escapeHtml(imageUrl)}"
+               data-default-image-url="${escapeHtml(imageUrl)}"
                data-notes="${escapeHtml(notesValue)}"
                ${publicPrice100ml ? `data-public-price-100ml="${escapeHtml(publicPrice100ml)}"` : ''}>
 
               <div class="card-image-container">
-                  <div class="product-number ${product.Type}">n° ${product['n°']}</div>
+                  <div class="product-number ${escapeHtml(productType)}" data-product-reference>n° ${escapeHtml(initialReference)}</div>
                   <img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(transformedProductName)}" class="card-image">
                   <div class="card-actions">
                     <button class="add-to-cart-btn" type="button" data-product-number="${product['n°']}" aria-label="Ajouter au panier">
@@ -459,7 +521,7 @@ function createCardHTML(product) {
                   <div class="card-content-main">
                       <div class="product-brand">${transformedBrand}</div>
                       <div style="margin-top: 0; margin-bottom: 4px;">${transformedProductName}</div>
-                      <div class="product-info">${capitalizeWords(product.Gamme)} - ${product.Type}</div>
+                      <div class="product-info">${escapeHtml(productInfo)}</div>
                   </div>
 
                   <!-- Sélecteur de tailles -->
@@ -469,7 +531,10 @@ function createCardHTML(product) {
 
                   <!-- Conteneur de prix -->
                   <div class="price-container">
-                    ${publicPriceHtml}
+                    <div class="price-left-meta">
+                      ${categoryTagHtml}
+                      ${publicPriceHtml}
+                    </div>
                     <div class="price-circle-container">
                       <div class="price-circle">
                         <div class="price-label">PRIX</div>
@@ -925,9 +990,23 @@ function handleSizeSelection(event) {
   // Récupérer les données de l'option sélectionnée
   const selectedSize = sizeOption.getAttribute('data-size');
   const selectedPrice = sizeOption.getAttribute('data-price');
+  const selectedReference = sizeOption.getAttribute('data-ref-code');
+  const selectedImageUrl = sizeOption.getAttribute('data-image-url') || cardElement.getAttribute('data-default-image-url');
 
   // Mettre à jour le prix affiché
   updatePriceDisplay(cardElement, selectedSize, selectedPrice);
+
+  if (selectedReference) {
+    const referenceElement = cardElement.querySelector('[data-product-reference]');
+    if (referenceElement) referenceElement.textContent = `n° ${selectedReference}`;
+  }
+
+  // Une variante peut fournir sa propre image ; sinon l'image produit reste affichée.
+  if (selectedImageUrl) {
+    const image = cardElement.querySelector('.card-image');
+    if (image) image.src = selectedImageUrl;
+    cardElement.setAttribute('data-image-url', selectedImageUrl);
+  }
 }
 
 // Initialisation : Charger les données du CSV et afficher les produits
