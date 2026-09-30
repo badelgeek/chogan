@@ -1384,14 +1384,42 @@ function renderProducts(filteredData = null) {
     return 0;
   });
 
-  // 3. Affichage en réutilisant les éléments DOM
-  grid.innerHTML = ''; // Vider la grille
+  // 3. Affichage par catégorie, en réutilisant les éléments DOM existants.
+  const productsByCategory = new Map();
   filteredData.forEach((product) => {
-    const cardItem = productCardElements.find(item => item.product === product);
-    if (cardItem) {
-      grid.appendChild(cardItem.element);
-    }
+    const category = String(product.Categorie || '').trim() || 'Autres fragrances';
+    if (!productsByCategory.has(category)) productsByCategory.set(category, []);
+    productsByCategory.get(category).push(product);
   });
+
+  const cardByProduct = new Map(productCardElements.map((item) => [item.product, item.element]));
+  const categoryCollator = new Intl.Collator('fr', { sensitivity: 'base' });
+
+  grid.innerHTML = ''; // Vider la grille
+  [...productsByCategory.entries()]
+    .sort(([firstCategory], [secondCategory]) => categoryCollator.compare(firstCategory, secondCategory))
+    .forEach(([category, products]) => {
+      const section = document.createElement('section');
+      section.className = 'category-section';
+
+      const heading = document.createElement('div');
+      heading.className = 'category-heading';
+      const title = document.createElement('h2');
+      title.textContent = category;
+      const rule = document.createElement('span');
+      rule.setAttribute('aria-hidden', 'true');
+      heading.append(title, rule);
+
+      const categoryGrid = document.createElement('div');
+      categoryGrid.className = 'category-product-grid';
+      products.forEach((product) => {
+        const card = cardByProduct.get(product);
+        if (card) categoryGrid.appendChild(card);
+      });
+
+      section.append(heading, categoryGrid);
+      grid.appendChild(section);
+    });
 
   buildNotesFilterList(getNoteCounts(filteredData));
   updateNotesFilterButtonState();
