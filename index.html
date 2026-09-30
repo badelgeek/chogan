@@ -116,30 +116,53 @@
     <footer class="bottombar">
       <div class="bottombar-content">
         <div class="filter-buttons">
-          <button class="filter-btn active" data-filter="all">
-            <span class="material-icons">filter_alt</span>
-            <span>TOUT</span>
-          </button>
+          <div class="category-filter-wrap">
+            <button
+              id="categoryFilterToggle"
+              class="filter-btn category-filter-btn"
+              type="button"
+              aria-expanded="false"
+              aria-controls="categoryFilterPanel"
+            >
+              <span class="material-icons">blur_on</span>
+              <span id="categoryFilterLabel">Catégories</span>
+            </button>
+            <button id="clearCategoryFilter" class="category-filter-clear" type="button" aria-label="Retirer le filtre de catégorie" hidden>
+              <span class="material-icons">close</span>
+            </button>
+            <div id="categoryFilterPanel" class="category-filter-panel" aria-hidden="true">
+              <p>Filtrer par catégorie</p>
+              <div id="categoryFilterList" class="category-filter-list"></div>
+            </div>
+          </div>
           <button class="filter-btn" data-filter="Homme">
-            <span class="material-icons">man</span>
+            <span class="material-icons">auto_awesome</span>
             <span>Homme</span>
           </button>
           <button class="filter-btn" data-filter="Femme">
-            <span class="material-icons">woman</span>
+            <span class="material-icons">spa</span>
             <span>Femme</span>
           </button>
           <button class="filter-btn" id="cart-btn">
-            <span class="material-icons" id="cart-icon">shopping_cart</span>
+            <span class="material-icons" id="cart-icon">shopping_bag</span>
             <span>Panier</span>
             <span class="cart-count" id="cart-count">0</span>
           </button>
         </div>
-        <div class="sort-select">
-          <select id="bottom-sort-select">
-            <option value="brand">Trier par Marque</option>
-            <option value="name">Trier par Nom</option>
-            <option value="number">Trier par Numéro</option>
-          </select>
+        <div class="sort-select sort-menu-wrap">
+          <button id="sortMenuToggle" class="sort-menu-toggle" type="button" aria-expanded="false" aria-controls="sortMenuPanel">
+            <span class="material-icons">sort</span>
+            <span id="sortMenuLabel">Trier par marque</span>
+            <span class="material-icons">expand_more</span>
+          </button>
+          <div id="sortMenuPanel" class="sort-menu-panel" aria-hidden="true">
+            <p>Trier par</p>
+            <div class="sort-menu-list">
+              <button class="sort-menu-option active" type="button" data-sort="brand" aria-pressed="true">Marque</button>
+              <button class="sort-menu-option" type="button" data-sort="name" aria-pressed="false">Nom</button>
+              <button class="sort-menu-option" type="button" data-sort="number" aria-pressed="false">Numéro</button>
+            </div>
+          </div>
         </div>
       </div>
     </footer>

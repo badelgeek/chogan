@@ -4,6 +4,8 @@ let productCardElements = []; // Store DOM elements for reuse
 let currentSearchQuery = '';
 let selectedNoteFilters = new Set();
 let availableNoteFilters = [];
+let currentCategoryFilter = '';
+let availableCategories = [];
 
 // Sources canoniques du catalogue publiées depuis Google Sheets.
 const PRODUCTS_CSV_URL =
@@ -135,6 +137,7 @@ async function loadCSVData() {
       .filter((product) => product.variants.length > 0);
 
     initNotesFilters();
+    initCategoryFilters();
     renderProducts(); // Afficher les produits après chargement des données
   } catch (error) {
     console.error('Erreur lors du chargement du catalogue:', error);
@@ -333,12 +336,63 @@ function getSelectedNotesFromUI() {
   );
 }
 
+function initCategoryFilters() {
+  const categoryCollator = new Intl.Collator('fr', { sensitivity: 'base' });
+  availableCategories = [...new Set(perfumeData.map((product) => String(product.Categorie || '').trim()).filter(Boolean))].sort(
+    categoryCollator.compare,
+  );
+  buildCategoryFilterList();
+  updateCategoryFilterButtonState();
+}
+
+function buildCategoryFilterList() {
+  const categoryFilterList = document.getElementById('categoryFilterList');
+  if (!categoryFilterList) return;
+
+  categoryFilterList.innerHTML = availableCategories
+    .map(
+      (category) => `
+        <button class="category-filter-option ${category === currentCategoryFilter ? 'active' : ''}" type="button" data-category="${escapeHtml(category)}" aria-pressed="${category === currentCategoryFilter}">
+          ${escapeHtml(category)}
+        </button>
+      `,
+    )
+    .join('');
+}
+
+function updateCategoryFilterButtonState() {
+  const toggleButton = document.getElementById('categoryFilterToggle');
+  const label = document.getElementById('categoryFilterLabel');
+  const clearButton = document.getElementById('clearCategoryFilter');
+  if (!toggleButton || !label || !clearButton) return;
+
+  const hasActiveCategory = Boolean(currentCategoryFilter);
+  toggleButton.classList.toggle('active', hasActiveCategory);
+  label.textContent = 'Catégories';
+  toggleButton.setAttribute(
+    'aria-label',
+    hasActiveCategory ? `Filtre catégorie actif : ${currentCategoryFilter}` : 'Filtrer par catégorie',
+  );
+  clearButton.hidden = !hasActiveCategory;
+}
+
+function clearCategoryFilter() {
+  if (!currentCategoryFilter) return;
+  currentCategoryFilter = '';
+  buildCategoryFilterList();
+  updateCategoryFilterButtonState();
+}
+
 function applyActiveFilters(product) {
   if (currentFilter === 'Homme' && !(product.Type.includes('Homme') || product.Type.includes('Mixte'))) {
     return false;
   }
 
   if (currentFilter === 'Femme' && !(product.Type.includes('Femme') || product.Type.includes('Mixte'))) {
+    return false;
+  }
+
+  if (currentCategoryFilter && String(product.Categorie || '').trim() !== currentCategoryFilter) {
     return false;
   }
 
@@ -396,9 +450,26 @@ const filterButtons = document.querySelectorAll('.filter-btn[data-filter]');
 const sortButtons = document.querySelectorAll('.sort-btn');
 const itemsPerRowInput = document.getElementById('items-per-row');
 const bottomSortSelect = document.getElementById('bottom-sort-select');
+const sortMenuLabels = {
+  brand: 'Trier par marque',
+  name: 'Trier par nom',
+  number: 'Trier par numéro',
+};
 
 let currentFilter = 'all';
 let currentSort = 'brand'; // Default sorting by brand
+
+function updateSortMenuState() {
+  const label = document.getElementById('sortMenuLabel');
+  const options = document.querySelectorAll('.sort-menu-option');
+  if (label) label.textContent = sortMenuLabels[currentSort] || sortMenuLabels.brand;
+
+  options.forEach((option) => {
+    const isActive = option.getAttribute('data-sort') === currentSort;
+    option.classList.toggle('active', isActive);
+    option.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+  });
+}
 
 // Fonction pour générer le HTML d'une carte produit
 function createCardHTML(product) {
@@ -560,14 +631,15 @@ function createCardHTML(product) {
 // Gestion des clics sur les boutons de filtre (dans la bottom bar)
 document.querySelectorAll('.bottombar .filter-btn[data-filter]').forEach((button) => {
   button.addEventListener('click', function () {
-    // Désactiver tous les boutons de filtre dans la bottom bar
-    document.querySelectorAll('.bottombar .filter-btn').forEach((btn) => btn.classList.remove('active'));
+    const isAlreadyActive = this.classList.contains('active');
+    document.querySelectorAll('.bottombar .filter-btn[data-filter]').forEach((btn) => btn.classList.remove('active'));
+    if (!isAlreadyActive) this.classList.add('active');
 
-    // Activer le bouton cliqué
-    this.classList.add('active');
+    // Le filtre Homme/Femme remplace toujours une catégorie sélectionnée.
+    clearCategoryFilter();
 
-    // Mettre à jour et redessiner
-    currentFilter = this.getAttribute('data-filter');
+    // Un second clic retire le filtre Homme/Femme.
+    currentFilter = isAlreadyActive ? 'all' : this.getAttribute('data-filter');
     renderProducts();
   });
 });
@@ -650,10 +722,12 @@ function printCards() {
 
   // Appliquer le même filtre que sur l'écran
   printData = printData.filter((product) => {
-    if (currentFilter === 'all') return true;
-    if (currentFilter === 'Homme') return product.Type.includes('Homme') || product.Type.includes('Mixte');
-    if (currentFilter === 'Femme') return product.Type.includes('Femme') || product.Type.includes('Mixte');
-    return false;
+    const matchesAudience =
+      currentFilter === 'all' ||
+      (currentFilter === 'Homme' && (product.Type.includes('Homme') || product.Type.includes('Mixte'))) ||
+      (currentFilter === 'Femme' && (product.Type.includes('Femme') || product.Type.includes('Mixte')));
+    const matchesCategory = !currentCategoryFilter || String(product.Categorie || '').trim() === currentCategoryFilter;
+    return matchesAudience && matchesCategory;
   });
 
   // Appliquer le même tri que sur l'écran
@@ -1015,12 +1089,6 @@ loadCSVData();
 // Attacher les événements de sélection de taille après le chargement des produits
 document.addEventListener('DOMContentLoaded', function () {
   // S'assurer que les boutons de filtre et le select de tri sont correctement initialisés
-  // Activer le bouton de filtre "TOUT" par défaut
-  const allFilterBtn = document.querySelector('.bottombar .filter-btn[data-filter="all"]');
-  if (allFilterBtn) {
-    allFilterBtn.classList.add('active');
-  }
-
   // Activer le bouton de tri "Trier par Marque" par défaut
   const brandSortBtn = document.querySelector('.sort-btn[data-sort="brand"]');
   if (brandSortBtn) {
@@ -1055,6 +1123,15 @@ document.addEventListener('DOMContentLoaded', function () {
   const notesFilterPanel = document.getElementById('notesFilterPanel');
   const notesFilterList = document.getElementById('notesFilterList');
   const clearNotesFiltersBtn = document.getElementById('clearNotesFilters');
+  const categoryFilterToggle = document.getElementById('categoryFilterToggle');
+  const categoryFilterPanel = document.getElementById('categoryFilterPanel');
+  const categoryFilterList = document.getElementById('categoryFilterList');
+  const clearCategoryFilterBtn = document.getElementById('clearCategoryFilter');
+  const categoryFilterWrap = categoryFilterToggle?.closest('.category-filter-wrap');
+  const sortMenuToggle = document.getElementById('sortMenuToggle');
+  const sortMenuPanel = document.getElementById('sortMenuPanel');
+  const sortMenuList = sortMenuPanel?.querySelector('.sort-menu-list');
+  const sortMenuWrap = sortMenuToggle?.closest('.sort-menu-wrap');
 
   if (searchInput) {
     // Recherche debounced pour éviter les appels trop fréquents
@@ -1098,25 +1175,106 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   }
 
+  if (categoryFilterToggle && categoryFilterPanel) {
+    categoryFilterToggle.addEventListener('click', function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      const isOpen = categoryFilterPanel.classList.toggle('open');
+      categoryFilterToggle.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      categoryFilterPanel.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
+    });
+  }
+
+  if (categoryFilterList) {
+    categoryFilterList.addEventListener('click', function (event) {
+      const categoryOption = event.target.closest('.category-filter-option');
+      if (!categoryOption) return;
+
+      currentCategoryFilter = categoryOption.getAttribute('data-category') || '';
+      buildCategoryFilterList();
+      updateCategoryFilterButtonState();
+      renderProducts();
+      categoryFilterPanel?.classList.remove('open');
+      categoryFilterPanel?.setAttribute('aria-hidden', 'true');
+      categoryFilterToggle?.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  if (clearCategoryFilterBtn) {
+    clearCategoryFilterBtn.addEventListener('click', function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      clearCategoryFilter();
+      renderProducts();
+    });
+  }
+
+  if (sortMenuToggle && sortMenuPanel) {
+    sortMenuToggle.addEventListener('click', function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      const isOpen = sortMenuPanel.classList.toggle('open');
+      sortMenuToggle.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      sortMenuPanel.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
+    });
+  }
+
+  if (sortMenuList) {
+    sortMenuList.addEventListener('click', function (event) {
+      const sortOption = event.target.closest('.sort-menu-option');
+      if (!sortOption) return;
+
+      currentSort = sortOption.getAttribute('data-sort') || 'brand';
+      updateSortMenuState();
+      renderProducts();
+      sortMenuPanel?.classList.remove('open');
+      sortMenuPanel?.setAttribute('aria-hidden', 'true');
+      sortMenuToggle?.setAttribute('aria-expanded', 'false');
+    });
+  }
+
   document.addEventListener('click', function (event) {
-    if (!notesFilterPanel || !notesFilterToggle) return;
-    const clickedInside = notesFilterPanel.contains(event.target) || notesFilterToggle.contains(event.target);
-    if (!clickedInside) {
+    const clickedNotesFilter = notesFilterPanel?.contains(event.target) || notesFilterToggle?.contains(event.target);
+    if (notesFilterPanel && notesFilterToggle && !clickedNotesFilter) {
       notesFilterPanel.classList.remove('open');
       notesFilterPanel.setAttribute('aria-hidden', 'true');
       notesFilterToggle.setAttribute('aria-expanded', 'false');
     }
+
+    if (categoryFilterPanel && categoryFilterToggle && categoryFilterWrap && !categoryFilterWrap.contains(event.target)) {
+      categoryFilterPanel.classList.remove('open');
+      categoryFilterPanel.setAttribute('aria-hidden', 'true');
+      categoryFilterToggle.setAttribute('aria-expanded', 'false');
+    }
+
+    if (sortMenuPanel && sortMenuToggle && sortMenuWrap && !sortMenuWrap.contains(event.target)) {
+      sortMenuPanel.classList.remove('open');
+      sortMenuPanel.setAttribute('aria-hidden', 'true');
+      sortMenuToggle.setAttribute('aria-expanded', 'false');
+    }
   });
 
   document.addEventListener('keydown', function (event) {
-    if (event.key === 'Escape' && notesFilterPanel) {
-      notesFilterPanel.classList.remove('open');
-      if (notesFilterToggle) {
-        notesFilterToggle.setAttribute('aria-expanded', 'false');
+    if (event.key === 'Escape') {
+      if (notesFilterPanel) {
+        notesFilterPanel.classList.remove('open');
+        notesFilterToggle?.setAttribute('aria-expanded', 'false');
+        notesFilterPanel.setAttribute('aria-hidden', 'true');
       }
-      notesFilterPanel.setAttribute('aria-hidden', 'true');
+      if (categoryFilterPanel) {
+        categoryFilterPanel.classList.remove('open');
+        categoryFilterToggle?.setAttribute('aria-expanded', 'false');
+        categoryFilterPanel.setAttribute('aria-hidden', 'true');
+      }
+      if (sortMenuPanel) {
+        sortMenuPanel.classList.remove('open');
+        sortMenuToggle?.setAttribute('aria-expanded', 'false');
+        sortMenuPanel.setAttribute('aria-hidden', 'true');
+      }
     }
   });
+
+  updateSortMenuState();
 });
 
 // Fonction de recherche
